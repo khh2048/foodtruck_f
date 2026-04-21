@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🚚 푸드트럭 대기 등록</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; padding: 20px; background-color: #f4f4f4; }
+        .container { max-width: 400px; margin: 0 auto; background: white; padding: 25px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        input { padding: 12px; width: 80%; margin-bottom: 15px; border: 1px solid #ddd; border-radius: 8px; font-size: 16px; }
+        button { padding: 12px 20px; cursor: pointer; border: none; border-radius: 8px; font-weight: bold; width: 90%; font-size: 16px; margin-top: 10px; }
+        .btn-join { background-color: #4CAF50; color: white; }
+        .btn-complete { background-color: #3498db; color: white; }
+        .btn-cancel { background-color: #e74c3c; color: white; font-size: 14px; margin-top: 20px; width: 50%; }
+        .status-badge { background: #dfe6e9; padding: 10px; border-radius: 10px; margin-bottom: 20px; font-weight: bold; }
+        .order-box { margin: 30px 0; padding: 20px; background: #fff9f0; border-radius: 10px; border: 2px dashed #e67e22; }
+        .order-number { font-size: 60px; font-weight: bold; color: #e67e22; display: block; }
+        .ban-msg { color: #e74c3c; font-weight: bold; padding: 20px; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div id="banScreen" style="display:none;">
+        <h2 class="ban-msg">🚫 이용 제한</h2>
+        <p>주문 완료 후에는 재등록이 제한됩니다.<br>사장님이 해제해주시면 다시 이용 가능합니다.</p>
+    </div>
+    
+    <div id="inputScreen" style="display:none;">
+        <h2>🚚 대기 등록</h2>
+        <div class="status-badge">현재 <span id="currentWaitCount">0</span>팀 대기 중</div>
+        <input type="text" id="nameInput" placeholder="이름 입력">
+        <button class="btn-join" id="joinBtn">등록하기</button>
+    </div>
+
+    <div id="queueScreen" style="display:none;">
+        <h2 id="userNameDisplay">님</h2>
+        <div class="order-box">
+            <p style="margin:0; font-weight:bold; color:#666;">내 대기 순번</p>
+            <span class="order-number" id="myOrder">0</span>
+            <p style="margin:0; font-weight:bold; color:#e67e22;">번</p>
+        </div>
+        <p style="color:#666; font-size:14px;">화면을 끄지 마세요!<br>순번이 1번이 되면 푸드트럭으로 오세요.</p>
+        <button class="btn-complete" id="completeBtn">주문 완료 (음식 받음)</button><br> 
+        <button class="btn-cancel" id="cancelBtn">예약 취소</button> 
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+    import { getDatabase, ref, push, onValue, remove, set, get, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+    const firebaseConfig = {
+        apiKey: "AIzaSyArmzuZirrCdwDNqr7FwLY6TtmwiuWLvy4",
+        authDomain: "foodtruck-ee84b.firebaseapp.com",
+        databaseURL: "https://foodtruck-ee84b-default-rtdb.asia-southeast1.firebasedatabase.app",
+        projectId: "foodtruck-ee84b",
+        storageBucket: "foodtruck-ee84b.firebasestorage.app",
+        messagingSenderId: "829212255610",
+        appId: "1:829212255610:web:21460e0a076bb9d10822c3"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    let myId = localStorage.getItem("myId"), myName = localStorage.getItem("myName");
+
+    onValue(ref(db, 'waitingList'), (snapshot) => {
+        const data = snapshot.val();
+        if(document.getElementById("currentWaitCount")) document.getElementById("currentWaitCount").innerText = data ? Object.keys(data).length : 0;
+    });
+
+    setInterval(async () => {
+        if (localStorage.getItem("isBanned") === "true" && myName) {
+            const snap = await get(ref(db, `unlockSignal/${myName.trim()}`));
+            if (snap.exists()) {
+                await remove(ref(db, `unlockSignal/${myName.trim()}`));
+                localStorage.clear(); alert("해제되었습니다!"); location.reload();
+            }
+        }
+    }, 500);
+
+    async function checkStatus() {
+        if (myId) {
+            const snap = await get(ref(db, `waitingList/${myId}`));
+            if (snap.exists()) { startMonitoring(); return; }
+        }
+        if (localStorage.getItem("isBanned") === "true") showScreen("banScreen");
+        else showScreen("inputScreen");
+    }
+    checkStatus();
+
+    document.getElementById("joinBtn").onclick = async () => {
+        const name = document.getElementById("nameInput").value.trim();
+        if (!name) return alert("이름을 입력해주세요!");
+        const newUserRef = push(ref(db, 'waitingList'), { name, timestamp: serverTimestamp() });
+        push(ref(db, 'history'), { name, time: Date.now() });
+        myId = newUserRef.key; myName = name;
+        localStorage.setItem("myId", myId); localStorage.setItem("myName", myName);
+        startMonitoring();
+    };
+
+    function startMonitoring() {
+        onValue(ref(db, 'waitingList'), (snapshot) => {
+            const data = snapshot.val();
+            if (!data || !data[myId]) { 
+                if (myId && localStorage.getItem("isBanned") !== "true") { 
+                    localStorage.removeItem("myId"); location.reload(); 
+                } return; 
+            }
+            const list = Object.entries(data).map(([id, v]) => ({ id, ...v })).sort((a,b) => a.timestamp - b.timestamp);
+            const idx = list.findIndex(u => u.id === myId);
+            if (idx !== -1) { 
+                showScreen("queueScreen"); 
+                document.getElementById("userNameDisplay").innerText = myName + "님"; 
+                document.getElementById("myOrder").innerText = idx + 1; 
+            }
+        });
+    }
+
+    document.getElementById("completeBtn").onclick = () => { 
+        if(confirm("음식을 모두 받으셨나요? 주문이 완료 처리됩니다.")) {
+            localStorage.setItem("isBanned", "true"); 
+            remove(ref(db, `waitingList/${myId}`)); 
+            location.reload(); 
+        }
+    };
+    
+    document.getElementById("cancelBtn").onclick = () => { 
+        if(confirm("예약을 취소하시겠습니까?")) {
+            localStorage.removeItem("myId"); 
+            remove(ref(db, `waitingList/${myId}`)); 
+            location.reload(); 
+        }
+    };
+
+    function showScreen(id) { 
+        document.getElementById("inputScreen").style.display="none"; 
+        document.getElementById("queueScreen").style.display="none"; 
+        document.getElementById("banScreen").style.display="none"; 
+        document.getElementById(id).style.display="block"; 
+    }
+</script>
+</body>
+</html>

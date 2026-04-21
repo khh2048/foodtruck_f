@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>📊 사장님 실시간 관제탑</title>
+    <style>
+        body { font-family: sans-serif; background-color: #2c3e50; color: white; padding: 20px; text-align: center; }
+        .admin-box { max-width: 900px; margin: 0 auto; background: white; color: #333; padding: 25px; border-radius: 15px; text-align: left; }
+        .summary { display: flex; justify-content: space-around; background: #ecf0f1; padding: 15px; border-radius: 10px; margin-bottom: 20px; }
+        
+        /* 현장자 추가 섹션 */
+        .setup-box { background: #f8f9fa; padding: 15px; border-radius: 10px; margin-bottom: 20px; border: 2px solid #3498db; }
+        .setup-title { font-weight: bold; color: #2980b9; margin-bottom: 10px; display: block; }
+        .btn-setup { background: #3498db; color: white; border: none; padding: 10px 20px; border-radius: 5px; cursor: pointer; font-weight: bold; }
+        .btn-setup:hover { background: #2980b9; }
+
+        table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
+        th, td { padding: 15px; border-bottom: 1px solid #ddd; text-align: center; }
+        .btn-action { color: white; border: none; padding: 8px 15px; border-radius: 5px; cursor: pointer; font-weight: bold; }
+        .btn-done { background: #27ae60; }
+        .btn-unlock { background: #e67e22; font-size: 12px; }
+        .btn-reset { background: #e74c3c; float: right; margin-bottom: 10px; }
+        .log-box { background: #f1f3f5; padding: 15px; border-radius: 10px; max-height: 300px; overflow-y: auto; clear: both; }
+        .history-item { display: flex; justify-content: space-between; align-items: center; padding: 8px; border-bottom: 1px solid #eee; }
+        .now-serving { color: #27ae60; font-weight: bold; }
+    </style>
+</head>
+<body>
+<div class="admin-box">
+    <h1 style="text-align:center; color:#2c3e50;">🚚 실시간 관리 현황</h1>
+    
+    <div class="summary">
+        <div>현재 대기: <b id="totalWaiting" style="color:red; font-size:24px;">0</b> 팀</div>
+        <div>오늘 총 방문: <b id="totalVisitors" style="color:blue; font-size:24px;">0</b> 명</div>
+    </div>
+
+    <div class="setup-box">
+        <span class="setup-title">⚙️ 영업 준비: 현장 대기자 미리 채우기</span>
+        <input type="number" id="manualCount" value="9" style="width: 50px; padding: 8px; border-radius: 5px; border: 1px solid #ddd;"> 명을 
+        <button class="btn-setup" onclick="addManualUsers()">현장 대기자로 즉시 등록</button>
+        <p style="font-size: 12px; color: #7f8c8d; margin-top: 5px;">* 버튼을 누르면 입력한 수만큼 '현장자'가 1번부터 채워집니다.</p>
+    </div>
+    
+    <h3>🕒 실시간 대기 명단</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>순번</th>
+                <th>성함</th>
+                <th>상태</th>
+                <th>관리</th>
+            </tr>
+        </thead>
+        <tbody id="adminTableBody"></tbody>
+    </table>
+
+    <div style="display:flex; justify-content: space-between; align-items: flex-end;">
+        <h3>📝 오늘 방문자 기록</h3>
+        <button class="btn-action btn-reset" onclick="resetHistory()">오늘 기록 초기화</button>
+    </div>
+    <div id="visitorLog" class="log-box">데이터 로딩 중...</div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+    import { getDatabase, ref, onValue, remove, set, push, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+    const firebaseConfig = {
+        apiKey: "AIzaSyArmzuZirrCdwDNqr7FwLY6TtmwiuWLvy4",
+        authDomain: "foodtruck-ee84b.firebaseapp.com",
+        databaseURL: "https://foodtruck-ee84b-default-rtdb.asia-southeast1.firebasedatabase.app",
+        projectId: "foodtruck-ee84b",
+        storageBucket: "foodtruck-ee84b.firebasestorage.app",
+        messagingSenderId: "829212255610",
+        appId: "1:829212255610:web:21460e0a076bb9d10822c3"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    let currentWaitingList = [];
+
+    // ⭐ 현장 대기자 일괄 추가 로직
+    window.addManualUsers = async () => {
+        const count = document.getElementById("manualCount").value;
+        if (confirm(`현장 대기자 ${count}명을 등록하시겠습니까?`)) {
+            for (let i = 1; i <= count; i++) {
+                const newRef = push(ref(db, 'waitingList'));
+                // 아주 미세한 시간 차를 두어 순서대로 등록되게 함
+                await set(newRef, {
+                    name: `현장 대기 ${i}`,
+                    timestamp: serverTimestamp()
+                });
+            }
+            alert(`${count}명 등록 완료! 이제 학생들이 등록하면 ${Number(count)+1}번부터 표시됩니다.`);
+        }
+    };
+
+    onValue(ref(db, 'waitingList'), (snapshot) => {
+        const data = snapshot.val();
+        if (!data) { 
+            currentWaitingList = []; 
+            renderTable(); 
+            document.getElementById("totalWaiting").innerText = "0"; 
+            return; 
+        }
+        
+        currentWaitingList = Object.entries(data)
+            .map(([id, v]) => ({ id, ...v }))
+            .sort((a,b) => a.timestamp - b.timestamp);
+            
+        document.getElementById("totalWaiting").innerText = currentWaitingList.length;
+        renderTable();
+    });
+
+    function renderTable() {
+        const tbody = document.getElementById("adminTableBody");
+        tbody.innerHTML = currentWaitingList.length === 0 ? "<tr><td colspan='4' style='padding:30px;'>대기 없음</td></tr>" : "";
+        
+        currentWaitingList.forEach((user, idx) => {
+            const tr = document.createElement("tr");
+            let statusText = idx === 0 ? "<span class='now-serving'>지금 차례!</span>" : "대기 중";
+            
+            tr.innerHTML = `
+                <td>${idx + 1}</td>
+                <td><strong>${user.name}</strong></td>
+                <td>${statusText}</td>
+                <td><button class="btn-action btn-done" onclick="finishUser('${user.id}')">완료 처리</button></td>
+            `;
+            tbody.appendChild(tr);
+        });
+    }
+
+    onValue(ref(db, 'history'), (snapshot) => {
+        const data = snapshot.val();
+        const logDiv = document.getElementById("visitorLog");
+        if (!data) { document.getElementById("totalVisitors").innerText = "0"; logDiv.innerHTML = "기록 없음"; return; }
+        const entries = Object.entries(data).reverse();
+        document.getElementById("totalVisitors").innerText = entries.length;
+        logDiv.innerHTML = entries.map(([id, v]) => `
+            <div class="history-item">
+                <span>[${new Date(v.time).toLocaleTimeString()}] <b>${v.name}</b></span>
+                <button class="btn-action btn-unlock" onclick="sendUnlock('${v.name.trim()}')">차단해제</button>
+            </div>
+        `).join("");
+    });
+
+    window.finishUser = (id) => { if(confirm("완료 처리하시겠습니까?")) remove(ref(db, `waitingList/${id}`)); };
+    window.sendUnlock = (name) => { if(confirm(`${name}님 차단을 해제하시겠습니까?`)) set(ref(db, `unlockSignal/${name.trim()}`), true); };
+    window.resetHistory = () => { if(confirm("모든 기록을 초기화하시겠습니까?")) remove(ref(db, 'history')); };
+</script>
+</body>
+</html>
